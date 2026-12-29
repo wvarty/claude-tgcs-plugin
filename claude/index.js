@@ -36,10 +36,10 @@ async function start(host) {
   const waiting = new Map()
   const answer = (id, yes) => { waiting.get(id)?.(yes); waiting.delete(id) }
   const state = () => ({ config, open, items: agent.items, busy: agent.busy, usage: agent.usage, models: MODELS, efforts: EFFORTS, modelName: MODELS.find(([id]) => id === config.model)[1], voice })
-  const draw = (s) => s.page(s === screen ? page(state()) : tabPage(state()), STYLE)
+  const draw = (s) => s.page(s === screen ? page(state()) : tabPage(state()), STYLE, 'page.js')
   const agent = createAgent({
     host,
-    ask: (messages) => ask(host.net.fetch, { ...config, system: SYSTEM, tools: definitions, messages }),
+    ask: (messages, onText, signal) => ask(host.net.stream, { ...config, system: SYSTEM, tools: definitions, messages, onText, signal }),
     approve: (item) => new Promise((resolve) => { waiting.set(item.id, resolve) }),
     changed: () => update({ '#chat': { html: chat(agent.items, agent.busy, !!config.key) }, '#meter': meter(state().modelName, agent.usage), '#stop': { attr: { hidden: agent.busy ? null : '' } }, '#send': { attr: { hidden: agent.busy ? '' : null } } }),
   })
@@ -58,7 +58,6 @@ async function start(host) {
       const text = (e.fields?.text ?? '').trim()
       if (text) send(text)
     }
-    else if (e.name === 'mic') void voice.toggle()
     else if (e.name === 'allow') answer(e.data.id, true)
     else if (e.name === 'deny') answer(e.data.id, false)
     else if (e.name === 'stop') halt()
@@ -82,6 +81,7 @@ async function start(host) {
       tab = host.ui.addTab('chat', 'Claude')
       shown.add(tab)
       tab.onEvent(onEvent(tab))
+      tab.onMessage(onMessage)
       draw(tab)
     } else if (!config.tab && tab) {
       shown.delete(tab)
@@ -89,7 +89,10 @@ async function start(host) {
       tab = undefined
     }
   }
+  /** what the page's own script says (page.js): the microphone is held, and let go */
+  const onMessage = (m) => { if (m?.mic === 'down') void voice.hold(); else if (m?.mic === 'up') void voice.release() }
   screen.onEvent(onEvent(screen))
+  screen.onMessage(onMessage)
   draw(screen)
   showTab()
 }

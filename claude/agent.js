@@ -69,11 +69,27 @@ export function createAgent({ host, ask, approve, changed }) {
     for (const b of blocks) if (!results.has(b.id)) results.set(b.id, await call(b))
     return blocks.map((b) => results.get(b.id))
   }
+  // The answer as it is written: one item that grows, shown at most a dozen times a second, and gone as the whole answer is there.
+  let live, due
+  const typing = (text) => {
+    if (!text.trim()) return
+    if (!live) { live = { kind: 'text', text, live: true }; items.push(live) } else live.text = text
+    due ??= setTimeout(() => { due = undefined; changed() }, 80)
+  }
+  const typed = () => {
+    clearTimeout(due)
+    due = undefined
+    if (live) items.splice(items.indexOf(live), 1)
+    live = undefined
+  }
   const turn = async () => {
     const stop = controller.signal
     messages.push({ role: 'user', content: drain() })
     for (let round = 0; round < 60 && !stop.aborted; round++) {
-      const answer = await Promise.race([ask(messages), stopped()])
+      const asking = ask(messages, typing, stop)
+      // one that is given up ends with an error nobody waits for
+      asking.catch(() => undefined)
+      const answer = await Promise.race([asking, stopped()]).finally(typed)
       if (stop.aborted || !answer) break
       usage.input += (answer.usage?.input_tokens ?? 0) + (answer.usage?.cache_read_input_tokens ?? 0) + (answer.usage?.cache_creation_input_tokens ?? 0)
       usage.output += answer.usage?.output_tokens ?? 0

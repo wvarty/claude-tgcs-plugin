@@ -5,10 +5,10 @@ const GEAR = '<path d="M9.84 5.34L9.97 2.46A9.75 9.75 0 0 1 14.03 2.46L14.16 5.3
 
 // a microphone, on the app's grid of 24
 const MIC = '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/>'
-const VOICE = { idle: 'Speak', starting: 'Starting the microphone', listening: 'Stop and send', writing: 'Writing down what you said' }
+const VOICE = { idle: 'Hold to speak', starting: 'Starting the microphone', listening: 'Release to send', writing: 'Writing down what you said' }
 /** The microphone's button as it is now, and the line under the chat that says what it does. */
 export const micPatch = (v) => ({ '#mic': { class: `mic ${v.state}`, attr: { title: VOICE[v.state], 'aria-label': VOICE[v.state], 'aria-pressed': String(v.state === 'listening') } }, '#voice': { text: v.said, class: `voice${v.said ? '' : ' off'}` } })
-const mic = (v) => `<button type="button" class="mic ${v.state}" id="mic" data-on="mic" title="${VOICE[v.state]}" aria-label="${VOICE[v.state]}" aria-pressed="${v.state === 'listening'}"><svg viewBox="0 0 24 24">${MIC}</svg></button>`
+const mic = (v) => `<button type="button" class="mic ${v.state}" id="mic" title="${VOICE[v.state]}" aria-label="${VOICE[v.state]}" aria-pressed="${v.state === 'listening'}"><svg viewBox="0 0 24 24">${MIC}</svg></button>`
 
 export const STYLE = `
 html,body{height:100%}body{padding:0;overflow:hidden}
@@ -37,7 +37,7 @@ pre{margin:6px 0;padding:8px 10px;background:var(--p1);border:1px solid var(--li
 @keyframes dots{0%{content:''}25%{content:'.'}50%{content:'..'}75%{content:'...'}}
 .composer{display:flex;gap:8px;padding:8px 20px 16px;flex:none}.composer form{flex:1;display:flex;gap:8px}.composer input{flex:1;padding:9px 12px}.composer button{min-width:64px}.composer button[hidden]{display:none}
 .composer .stop{display:flex;align-items:center;justify-content:center;border-color:var(--cy);color:var(--cy)}.composer .stop svg{width:16px;height:16px;fill:currentColor;pointer-events:none}
-.composer .mic{min-width:0;width:38px;padding:0;display:flex;align-items:center;justify-content:center;flex:none}
+.composer .mic{touch-action:none;user-select:none;min-width:0;width:38px;padding:0;display:flex;align-items:center;justify-content:center;flex:none}
 .composer .mic svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
 .composer .mic.listening{background:var(--rd);border-color:transparent;color:var(--on);animation:listening 1.4s ease-in-out infinite}
 .composer .mic.starting,.composer .mic.writing{opacity:.6}
@@ -62,9 +62,9 @@ const tool = (t) => `<div class="tool ${t.state}${t.writes ? ' writes' : ''}">
   ${t.writes && (t.input.reason ?? t.input.what) && t.summary ? `<p class="why">${esc(t.input.reason ?? '')}</p>` : ''}
   ${t.state === 'ask' ? `<div class="acts"><button class="primary" data-on="allow" data-id="${esc(t.id)}">Allow</button><button data-on="deny" data-id="${esc(t.id)}">Deny</button></div>` : ''}
   <details><summary>${t.result === undefined ? 'Input' : 'Input and result'}</summary><pre>${esc(json(t.input))}</pre>${t.result === undefined ? '' : `<pre>${esc(json(t.result).slice(0, 6000))}</pre>`}</details></div>`
-const one = (i) => (i.kind === 'user' ? `<div class="user">${esc(i.text)}</div>` : i.kind === 'text' ? `<div class="text">${marked(i.text)}</div>`
+const one = (i) => (i.kind === 'user' ? `<div class="user">${esc(i.text)}</div>` : i.kind === 'text' ? `<div class="text${i.live ? ' live' : ''}">${marked(i.text)}</div>`
   : i.kind === 'tool' ? tool(i) : `<div class="note ${i.tone ?? ''}">${esc(i.text)}</div>`)
-export const chat = (items, busy, hasKey) => (items.length ? items.map(one).join('') + (busy && !items.some((i) => i.state === 'ask') ? '<div class="working">Working</div>' : '')
+export const chat = (items, busy, hasKey) => (items.length ? items.map(one).join('') + (busy && !items.some((i) => i.state === 'ask' || i.live) ? '<div class="working">Working</div>' : '')
   : `<div class="empty"><b>${hasKey ? 'Ask about the vehicle' : 'Add your Claude API key'}</b>${hasKey
     ? 'Claude can read the vehicle’s state, parameters, messages, missions and logs. Anything it would change on the vehicle is shown to you first, and runs only when you allow it.'
     : 'Open the settings at the top right and paste a key from the Claude Console. It is kept on this computer.'}</div>`)

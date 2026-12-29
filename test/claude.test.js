@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createAgent, told } from '../claude/agent.js'
-import { ask } from '../claude/claude.js'
+import { ask, events, message } from '../claude/claude.js'
 import { byName, definitions, mapEvents, summary, TOOLS } from '../claude/tools.js'
 import { chat, marked, micPatch, page, tabPage } from '../claude/view.js'
 import { createVoice, spoken } from '../claude/voice.js'
@@ -9,6 +9,26 @@ import plugin from '../claude/index.js'
 
 const text = (t) => ({ content: [{ type: 'text', text: t }], stop_reason: 'end_turn', usage: { input_tokens: 10, output_tokens: 5 } })
 const uses = (...calls) => ({ content: calls.map(([name, input], i) => ({ type: 'tool_use', id: `t${i}${name}`, name, input })), stop_reason: 'tool_use', usage: {} })
+/** A body that gives `texts` one after another, as a server does. */
+const body = (...texts) => new ReadableStream({ start(c) { for (const t of texts) c.enqueue(new TextEncoder().encode(t)); c.close() } })
+const event = (e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`
+/** A message as the events the API streams it in: its text in two parts, a tool's input as the text of its JSON. */
+const streamed = (m) => [
+  { type: 'message_start', message: { id: 'msg_1', role: 'assistant', model: 'claude-opus-5-6', content: [], stop_reason: null, usage: { input_tokens: m.usage?.input_tokens ?? 0, output_tokens: 1 } } },
+  ...m.content.flatMap((b, index) => {
+    const half = Math.ceil((b.text ?? '').length / 2), input = JSON.stringify(b.input ?? {})
+    return [
+      { type: 'content_block_start', index, content_block: b.type === 'text' ? { type: 'text', text: '' } : b.type === 'tool_use' ? { ...b, input: {} } : { ...b, thinking: '', signature: '' } },
+      ...(b.type === 'text' ? [b.text.slice(0, half), b.text.slice(half)].filter(Boolean).map((text) => ({ type: 'content_block_delta', index, delta: { type: 'text_delta', text } }))
+        : b.type === 'tool_use' ? [input.slice(0, 5), input.slice(5)].filter(Boolean).map((partial_json) => ({ type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json } }))
+          : [{ type: 'content_block_delta', index, delta: { type: 'thinking_delta', thinking: b.thinking } }, { type: 'content_block_delta', index, delta: { type: 'signature_delta', signature: b.signature } }]),
+      { type: 'ping' },
+      { type: 'content_block_stop', index },
+    ]
+  }),
+  { type: 'message_delta', delta: { stop_reason: m.stop_reason, ...(m.stop_details && { stop_details: m.stop_details }) }, usage: { output_tokens: m.usage?.output_tokens ?? 0 } },
+  { type: 'message_stop' },
+]
 const settle = async (agent) => { while (agent.busy) await new Promise((r) => setTimeout(r, 5)) }
 /** A host whose parameters are `params`, which notes what was written. */
 const fakeHost = (params = {}) => {
@@ -102,15 +122,15 @@ test('a refusal and a cut answer are said', async () => {
 
 test('the request is the Messages API’s, with the key, and a failure in the operator’s words', async () => {
   let got
-  const ok = async (url, o) => { got = { url, ...o, body: JSON.parse(o.body) }; return { ok: true, json: () => text('hi') } }
+  const ok = async (url, o) => { got = { url, ...o, body: JSON.parse(o.body) }; return { ok: true, status: 200, headers: {}, body: body(streamed(text('hi')).map(event).join('')) } }
   await ask(ok, { key: 'sk-ant-x', model: 'claude-opus-5-6', effort: 'medium', system: 's', tools: definitions, messages: [{ role: 'user', content: 'q' }] })
-  assert.equal(got.url, 'https://api.anthropic.com/v1/messages'); assert.equal(got.method, 'POST'); assert.equal(got.timeout, 300)
+  assert.equal(got.url, 'https://api.anthropic.com/v1/messages'); assert.equal(got.method, 'POST'); assert.equal(got.timeout, 300); assert.equal(got.body.stream, true)
   assert.equal(got.headers['x-api-key'], 'sk-ant-x'); assert.equal(got.headers['anthropic-version'], '2026-10-21')
   assert.equal(got.headers['anthropic-beta'], 'server-side-fallback-2026-07-01'); assert.equal(got.body.fallbacks, 'default')
   assert.deepEqual(got.body.output_config, { effort: 'medium' }); assert.equal(got.body.thinking, undefined); assert.equal(got.body.tools.length, TOOLS.length)
   await ask(ok, { key: 'k', model: 'claude-haiku-5-5', effort: 'low', system: 's', tools: [], messages: [] })
   assert.equal(got.body.fallbacks, undefined); assert.equal(got.headers['anthropic-beta'], undefined)
-  const bad = (status, body) => async () => ({ ok: false, status, headers: { 'retry-after': '7' }, text: () => body })
+  const bad = (status, said) => async () => ({ ok: false, status, headers: { 'retry-after': '7' }, body: body(said) })
   await assert.rejects(ask(bad(401, '{}'), { key: 'k', model: 'claude-opus-5-6', messages: [] }), /key was refused/)
   await assert.rejects(ask(bad(429, '{}'), { key: 'k', model: 'claude-opus-5-6', messages: [] }), /try again in 7 s/)
   await assert.rejects(ask(bad(400, '{"error":{"message":"bad field"}}'), { key: 'k', model: 'claude-opus-5-6', messages: [] }), /bad field/)
@@ -228,12 +248,12 @@ const fakeWorker = (text, log = []) => {
 const speech = (n) => new Float32Array(n).fill(0.2)
 const recorder = (samples, log = []) => ({ audio: { record: async () => { log.push('record'); return { stop: async () => { log.push('stop'); return samples }, cancel: async () => { log.push('cancel') } } } } })
 
-test('the microphone listens, then what was said is written down on this computer and sent', async () => {
+test('the microphone listens while it is held, then what was said is written down on this computer and sent', async () => {
   const heard = [], states = [], log = []
   const voice = createVoice({ host: recorder(speech(16000), log), heard: (t) => heard.push(t), changed: () => states.push(voice.state), makeWorker: () => fakeWorker(' Set the altitude to 120 meters. ', log) })
-  await voice.toggle()
-  assert.equal(voice.state, 'listening'); assert.match(voice.said, /Press the microphone again to send/)
-  await voice.toggle()
+  await voice.hold()
+  assert.equal(voice.state, 'listening'); assert.match(voice.said, /Release to send/)
+  await voice.release()
   assert.deepEqual(heard, ['Set the altitude to 120 meters.']); assert.equal(voice.state, 'idle'); assert.equal(voice.said, '')
   assert.deepEqual(states, ['starting', 'listening', 'writing', 'idle'])
   // the model is made ready as the person starts to speak
@@ -242,20 +262,25 @@ test('the microphone listens, then what was said is written down on this compute
 test('a silence is no message, a refused microphone is said, and listening can be given up', async () => {
   const heard = []
   const quiet = createVoice({ host: recorder(speech(16000)), heard: (t) => heard.push(t), changed() {}, makeWorker: () => fakeWorker(' [BLANK_AUDIO] (wind) ') })
-  await quiet.toggle(); await quiet.toggle()
+  await quiet.hold(); await quiet.release()
   assert.equal(quiet.said, 'Nothing was heard'); assert.deepEqual(heard, [])
   const still = createVoice({ host: recorder(new Float32Array(16000)), heard: (t) => heard.push(t), changed() {}, makeWorker: () => fakeWorker('you') })
-  await still.toggle(); await still.toggle()
+  await still.hold(); await still.release()
   assert.equal(still.said, 'Nothing was heard'); assert.deepEqual(heard, [])
   const short = createVoice({ host: recorder(speech(100)), heard: (t) => heard.push(t), changed() {}, makeWorker: () => fakeWorker('you') })
-  await short.toggle(); await short.toggle()
-  assert.equal(short.said, 'Nothing was heard'); assert.deepEqual(heard, [])
+  await short.hold(); await short.release()
+  assert.equal(short.said, 'Hold the microphone while you speak'); assert.deepEqual(heard, [])
+  // let go before the microphone was there: nothing is recorded
+  const tapLog = []
+  const tap = createVoice({ host: recorder(speech(16000), tapLog), heard: (t) => heard.push(t), changed() {}, makeWorker: () => fakeWorker('x') })
+  const going = tap.hold(); void tap.release(); await going
+  assert.equal(tap.state, 'idle'); assert.equal(tap.said, 'Hold the microphone while you speak'); assert.deepEqual(tapLog, ['record', 'cancel']); assert.deepEqual(heard, [])
   const refused = createVoice({ host: { audio: { record: async () => { throw new Error('The microphone is not allowed') } } }, heard() {}, changed() {}, makeWorker: () => fakeWorker('') })
-  await refused.toggle()
+  await refused.hold()
   assert.equal(refused.state, 'idle'); assert.equal(refused.said, 'The microphone is not allowed')
   const log = []
   const given = createVoice({ host: recorder(speech(16000), log), heard: (t) => heard.push(t), changed() {}, makeWorker: () => fakeWorker('x') })
-  await given.toggle(); given.cancel()
+  await given.hold(); given.cancel()
   assert.equal(given.state, 'idle'); assert.deepEqual(log, ['record', 'cancel']); assert.deepEqual(heard, [])
   assert.equal(spoken('  (silence)  Go  home [MUSIC] now '), 'Go home now')
 })
@@ -269,13 +294,17 @@ test('the microphone’s button says what it does, on the screen and on the tab'
 })
 test('the chat is a tab of FLY too while its setting is on, and both show the same conversation', async () => {
   const kept = { key: 'sk-ant-x' }, made = []
-  const surface = (kind) => { const s = { kind, pages: [], patches: [], removed: false, page(html) { s.pages.push(html) }, update(p) { s.patches.push(p) }, onEvent(cb) { s.tell = cb }, remove() { s.removed = true } }; made.push(s); return s }
-  const host = { settings: { get: async (k) => kept[k], set: async (k, v) => { if (v === null) delete kept[k]; else kept[k] = v } }, ui: { addScreen: () => surface('screen'), addTab: () => surface('tab') }, net: { fetch: async () => { throw new Error('offline') } }, audio: { record: async () => { throw new Error('no microphone') } } }
+  const surface = (kind) => { const s = { kind, pages: [], patches: [], removed: false, page(html, css, script) { s.pages.push(html); s.script = script }, update(p) { s.patches.push(p) }, onEvent(cb) { s.tell = cb }, onMessage(cb) { s.say = cb }, remove() { s.removed = true } }; made.push(s); return s }
+  const host = { settings: { get: async (k) => kept[k], set: async (k, v) => { if (v === null) delete kept[k]; else kept[k] = v } }, ui: { addScreen: () => surface('screen'), addTab: () => surface('tab') }, net: { stream: async () => { throw new Error('offline') } }, audio: { record: async () => { throw new Error('no microphone') } } }
   await plugin.loaded(host)
   assert.deepEqual(made.map((s) => s.kind), ['screen'])
   made[0].tell({ name: 'tab', type: 'change', checked: true })
   assert.deepEqual(made.map((s) => s.kind), ['screen', 'tab']); assert.equal(kept.tab, 'on')
-  assert.match(made[1].pages[0], /class="app tab"/)
+  assert.match(made[1].pages[0], /class="app tab"/); assert.equal(made[1].script, 'page.js')
+  // the page's script says the microphone is held: it cannot be here, and that is said on both
+  made[1].say({ mic: 'down' })
+  await new Promise((r) => setTimeout(r, 20))
+  for (const s of made) assert.ok(s.patches.some((p) => p['#mic']?.class === 'mic starting') && s.patches.some((p) => p['#voice']?.text && p['#mic']?.class === 'mic idle'))
   // what is written on the tab shows on both
   made[1].tell({ name: 'send', type: 'submit', fields: { text: 'hello' } })
   await new Promise((r) => setTimeout(r, 20))
@@ -286,4 +315,48 @@ test('the chat is a tab of FLY too while its setting is on, and both show the sa
   kept.tab = 'on'; made.length = 0
   await plugin.loaded(host)
   assert.deepEqual(made.map((s) => s.kind), ['screen', 'tab'])
+})
+
+test('an answer is read as it is written: its text as far as it has come, a tool’s input whole, thinking with its signature', async () => {
+  const whole = { content: [{ type: 'thinking', thinking: 'hm', signature: 'sig' }, { type: 'text', text: 'Raising roll P.' }, { type: 'tool_use', id: 't1', name: 'set_param', input: { name: 'ATC_RAT_RLL_P', value: 0.15 } }, { type: 'tool_use', id: 't2', name: 'get_state', input: {} }],
+    stop_reason: 'tool_use', usage: { input_tokens: 10, output_tokens: 5 } }
+  const wire = streamed(whole).map(event).join('')
+  // as the network cuts it: in the middle of a line, and of a letter of more than one byte
+  const bytes = new TextEncoder().encode(wire.replace('Raising', 'Über')), cut = bytes.indexOf(0xc3) + 1
+  const seen = []
+  const m = await message(events(new ReadableStream({ start(c) { c.enqueue(bytes.slice(0, cut)); c.enqueue(bytes.slice(cut, cut + 40)); c.enqueue(bytes.slice(cut + 40)); c.close() } })), (t) => seen.push(t))
+  assert.deepEqual(m.content, [whole.content[0], { type: 'text', text: 'Über roll P.' }, whole.content[2], whole.content[3]])
+  assert.equal(m.stop_reason, 'tool_use'); assert.deepEqual(m.usage, { input_tokens: 10, output_tokens: 5 })
+  assert.deepEqual(seen, ['Über ', 'Über roll P.'])
+  // lines that end as a Windows server's do
+  assert.deepEqual((await message(events(body(streamed(text('hi')).map(event).join('').replaceAll('\n', '\r\n'))))).content, [{ type: 'text', text: 'hi' }])
+})
+test('an answer that fails or breaks off while it comes is said, and a request that is stopped is given up', async () => {
+  const start = streamed(text('hello')).slice(0, 3).map(event).join('')
+  await assert.rejects(message(events(body(start, event({ type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } })))), /failed while answering: Overloaded/)
+  await assert.rejects(message(events(body(''))), /sent no answer/)
+  await assert.rejects(message(events(body(streamed(uses(['get_state', {}])).slice(0, 3).map(event).join('')))), /broke off/)
+  let cancelled = 0
+  const stop = new AbortController()
+  const hanging = async () => ({ ok: true, status: 200, headers: {}, cancel: () => { cancelled++ }, body: new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(start)); stop.signal.addEventListener('abort', () => c.error(new Error('given up'))) } }) })
+  const seen = []
+  const asking = ask(hanging, { key: 'k', model: 'claude-opus-5-6', messages: [], onText: (t) => seen.push(t), signal: stop.signal })
+  await new Promise((r) => setTimeout(r, 10))
+  stop.abort()
+  await assert.rejects(asking, /given up/)
+  assert.equal(cancelled, 1); assert.deepEqual(seen, ['hel'])
+})
+test('the chat shows the answer as it is written, and then the answer itself in its place', async () => {
+  const shown = []
+  let write
+  const agent = createAgent({ host: fakeHost(), approve: async () => true, changed() { shown.push(agent.items.map((i) => [i.kind, i.text, !!i.live])) },
+    ask: (messages, onText) => new Promise((resolve) => { write = (t) => (t === null ? resolve(text('All good.')) : onText(t)) }) })
+  agent.send('status?')
+  await new Promise((r) => setTimeout(r, 5))
+  write('All'); write('All go')
+  await new Promise((r) => setTimeout(r, 120))
+  assert.deepEqual(shown.at(-1), [['user', 'status?', false], ['text', 'All go', true]])
+  assert.match(chat(agent.items, true, true), /class="text live"/); assert.ok(!chat(agent.items, true, true).includes('Working'))
+  write(null); await settle(agent)
+  assert.deepEqual(agent.items.map((i) => [i.kind, i.text, !!i.live]), [['user', 'status?', false], ['text', 'All good.', false]])
 })

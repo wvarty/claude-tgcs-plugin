@@ -16,7 +16,8 @@ The plugin is separate from TitanGCS. It uses the public plugin API and needs no
 
 ## Requirements
 
-- TitanGCS with plugin API 2 or later, in a build that has the `microphone` permission and accepts plugin zips over 100 MB unpacked.
+- TitanGCS with plugin API 2 or later, in a build that has the `microphone` permission, page scripts, streamed requests
+  (`host.net.stream`) and accepts plugin zips over 100 MB unpacked.
 - A Claude API key from the [Claude Console](https://platform.claude.com). Usage is billed to that key's organization.
 
 ## Install
@@ -46,7 +47,8 @@ Clear Chat starts a new conversation. Forget Key removes the stored key.
 
 ## Voice input
 
-Click the microphone beside the text input, speak, and click it again. The message is transcribed and sent as if typed.
+Hold the microphone beside the text input while you speak, and release it. The message is transcribed and sent as if typed.
+With the keyboard, focus the microphone and hold Space.
 
 - Transcription runs on this computer with Whisper (`whisper-base.en`, English only). No audio is sent anywhere; Claude
   receives the text.
@@ -95,44 +97,9 @@ The plugin requests every plugin permission, because Claude's tools cover the wh
 
 ## Limitations
 
-- Answers arrive complete, not word by word. A long answer can take up to five minutes.
+- Answers appear as they are written. A tool call appears once Claude has finished writing it.
 - The conversation is kept while the app is running and is not saved.
 - Claude sees data, not the map, video or HUD.
-- This is a real aircraft. Review every action before allowing it, and keep the RC transmitter in hand when tuning in flight.
-
-## Development
-
-```
-claude/            the plugin: plugin.json and its modules
-  index.js         entry point: the screen, settings, and wiring
-  agent.js         the conversation and the tool loop
-  tools.js         the tools, one entry each; `ask: true` marks those that need approval
-  claude.js        the request to the Claude API
-  view.js          the page's HTML and CSS
-  voice.js         voice input: recording and the speech worker's messages
-  stt-worker.js    the worker that runs Whisper
-  vendor/          transformers.js, its ONNX runtime and the Whisper model (not in git; fetched by scripts/vendor.sh)
-test/              unit tests
-scripts/build.sh   builds claude.zip
-scripts/vendor.sh  fetches claude/vendor from npm and Hugging Face (needs npm and curl)
-```
-
-To run from source, link the folder into the plugins folder instead of using the zip. A folder takes precedence over a zip with
-the same name:
-
-```sh
-sh scripts/vendor.sh   # once, for voice input
-ln -s "$PWD/claude" ~/Documents/TitanGCS/plugins/claude
-```
-
-Click Refresh in SETTINGS > Plugins after editing a file.
-
-```sh
-node --test test/claude.test.js   # unit tests (Node 22 or later, no dependencies)
-sh scripts/build.sh               # builds claude.zip
-```
-
-To add a tool, add an entry to `TOOLS` in `claude/tools.js`.
 
 ## Releases
 

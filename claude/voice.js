@@ -4,6 +4,7 @@ export const MODEL = 'Xenova/whisper-base.en'
 /** What Whisper writes for a silence or a noise, which is no message: "[BLANK_AUDIO]", "(wind blowing)", and the like. */
 export const spoken = (text) => String(text ?? '').replace(/\[[^\]]*\]|\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim()
 const SHORTEST = 16000 * 0.3
+const HOLD = 'Hold the microphone while you speak'
 /** Whisper writes words for a silence too ("you", "Thank you."): what never rose above this is not given to it. */
 const QUIET = 0.01
 const silent = (samples) => { for (const v of samples) if (v > QUIET || v < -QUIET) return false; return true }
@@ -33,41 +34,50 @@ export function createVoice({ host, heard, changed, makeWorker = () => new Worke
     waiting.set(id, { resolve, reject })
     worker.postMessage({ t: 'write', id, samples }, [samples.buffer])
   })
+  /** the button is held: a release that comes before the microphone is there gives it up */
+  let holding = false
   return {
     get state() { return state },
     get said() { return said },
-    /** The microphone's button: starts to listen, or ends it and sends what was said. */
-    async toggle() {
-      if (state === 'starting' || state === 'writing') return
-      if (state === 'listening') {
-        const r = recording
-        recording = undefined
-        set('writing', 'Writing down what you said')
-        try {
-          const samples = await r.stop()
-          if (samples.length < SHORTEST || silent(samples)) return set('idle', 'Nothing was heard')
-          start()
-          const text = spoken(await write(samples))
-          if (!text) return set('idle', 'Nothing was heard')
-          set('idle')
-          heard(text)
-        } catch (e) {
-          set('idle', words(e))
-        }
-        return
-      }
+    /** The microphone's button goes down: listens for as long as it is held. */
+    async hold() {
+      if (state !== 'idle') return
+      holding = true
       set('starting', 'Starting the microphone')
       try {
         // the model is made ready while the person speaks
         start()
-        recording = await host.audio.record()
-        set('listening', 'Listening. Press the microphone again to send.')
+        const r = await host.audio.record()
+        if (!holding) { void r.cancel().catch(() => undefined); return set('idle', HOLD) }
+        recording = r
+        set('listening', 'Listening. Release to send.')
+      } catch (e) {
+        holding = false
+        set('idle', words(e))
+      }
+    },
+    /** The button is let go: what was said is written down and sent. */
+    async release() {
+      holding = false
+      if (state !== 'listening') return
+      const r = recording
+      recording = undefined
+      set('writing', 'Writing down what you said')
+      try {
+        const samples = await r.stop()
+        if (samples.length < SHORTEST) return set('idle', HOLD)
+        if (silent(samples)) return set('idle', 'Nothing was heard')
+        const text = spoken(await write(samples))
+        if (!text) return set('idle', 'Nothing was heard')
+        set('idle')
+        heard(text)
       } catch (e) {
         set('idle', words(e))
       }
     },
     /** Ends listening, and keeps nothing of it. */
     cancel() {
+      holding = false
       const r = recording
       recording = undefined
       if (r) void r.cancel().catch(() => undefined)
