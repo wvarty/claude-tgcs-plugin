@@ -1,0 +1,30 @@
+# Builds claude.zip on every push to main and publishes it as the release of plugin.json's version.
+# Raising "version" in claude/plugin.json makes a new release; a push without that replaces the zip of the current one.
+# The newest is always at <repository>/releases/latest/download/claude.zip
+name: release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build claude.zip
+        run: sh scripts/build.sh
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(jq -r .version claude/plugin.json)
+          tag="v$version"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" claude.zip --clobber
+          else
+            gh release create "$tag" claude.zip --target "$GITHUB_SHA" --title "Claude for TitanGCS $version" \
+              --notes "Download claude.zip and move it into Documents/TitanGCS/plugins, then enable Claude in SETTINGS > Plugins."
+          fi

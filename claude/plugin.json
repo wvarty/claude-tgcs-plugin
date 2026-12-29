@@ -1,0 +1,9 @@
+{
+  "name": "Claude",
+  "version": "0.1.0",
+  "author": "Wez Varty",
+  "repository": "https://github.com/wvarty/claude-tgcs-plugin",
+  "main": "index.js",
+  "api": 2,
+  "permissions": ["vehicle.read", "vehicle.send", "params.write", "plan", "mission.write", "logs.read", "sitl", "tak", "microphone"]
+}
