@@ -8,8 +8,8 @@ Examples of what you can ask:
 
 - "Why is the roll axis oscillating? Tune it." Claude watches the attitude and PID messages, proposes one parameter change at a
   time, and waits for you to allow each one.
-- "Build a survey mission over the field north of home at 60 m." Claude puts the mission on the PLAN screen for you to review.
-- "Check the terrain clearance along this mission."
+- "Build a mission that navigates safely to the POI on the map labelled Search And Rescue Target - Make sure you avoid terrain conflicts." Claude puts the mission on the PLAN screen for you to review.
+- "Check the remaining battery and see if we have enough buffer to execute this mission a bit faster."
 - "Start a quadplane in the simulator and take off to 50 m."
 
 The plugin is separate from TitanGCS. It uses the public plugin API and needs no changes to the app.
